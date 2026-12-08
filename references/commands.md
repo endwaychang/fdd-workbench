@@ -1,0 +1,93 @@
+# 命令参考
+
+入口：
+
+```
+scripts\fdd.exe <命令> [参数]
+```
+
+源环境可用 `py -3 scripts\fdd.py <命令>`。所有命令支持 `--json` 时，优先用 JSON 读取结果。
+
+## 常用
+
+```
+status       --period FY26.9
+import       --path <文件/文件夹/压缩包> --period FY26.9
+pull         --folder <飞书文件夹token> --period FY26.9
+companies
+profile      --company <企业> --period FY26.9 [--save]
+candidates   --company <企业> --period FY26.9 [--field <字段>]
+explain      --company <企业> --period FY26.9 --field <字段>
+approve      --company <企业> --period FY26.9 --candidate-id <id> --reason <依据> [--save-mapping]
+recipe       --company <企业> --period FY26.9 --file <recipe.json>
+apply        --period FY26.9 [--company <企业>]
+onboard      --company <企业> --period FY26.9 [--json]
+gap          --period FY26.9
+missing      --period FY26.9 [--company <企业>]
+retry        --company <企业> --period FY26.9
+pages        --file <PDF> --page <页码> --out <图片路径>
+plan         --kind control|bbb --period FY26.9 [--company <企业>] [--template <xlsx>]
+export       --kind control|bbb --period FY26.9 [--company <企业>] [--simulation]
+push         --folder <飞书文件夹token> [--period FY26.9]
+verify       --period FY26.9
+review       --company <企业> --period FY26.9 [--json]
+dedupe       --period FY26.9
+settings     [--template <xlsx>] [--fx "USD=6.7,HKD=0.85"]
+check
+```
+
+## facts.json
+
+`approve --file` 接受对象或数组。最少字段：
+
+```json
+[
+  {
+    "company_name": "示例企业A",
+    "period": "FY26.9",
+    "field": "营业收入",
+    "value": 1984237,
+    "currency": "USD",
+    "unit": 1,
+    "kind": "flow",
+    "start": "2026-01-01",
+    "end": "2026-09-30",
+    "scope": "合并",
+    "source": "邮件正文",
+    "sheet": "邮件正文",
+    "cell": "收入",
+    "reason": "企业邮件明确 USD、2026年1-9月"
+  }
+]
+```
+
+`kind` 只能是 `flow` 或 `stock`；时点余额用 `stock`，期间流量用 `flow`。单位 `1` 表示元，`1000000` 表示百万元。
+
+## recipe.json
+
+```json
+{
+  "components": {
+    "funds": ["货币资金"],
+    "expenses": ["总成本费用"],
+    "expenses_core": ["期间费用合计"],
+    "expenses_monthly": ["总成本费用"],
+    "borrowings": ["短期借款", "长期借款"],
+    "investments": ["长期股权投资", "其他权益工具投资"]
+  },
+  "note": "资金取货币资金；总费用取含 COGS 的总成本费用；非经口径只扣期间费用；月均成本费用按实际覆盖月份平均",
+  "basis": {
+    "months": 9,
+    "start": "2026-01-01",
+    "end": "2026-09-30",
+    "label": "FY26.1-9"
+  }
+}
+```
+
+注意：`expenses` 用于 BBB 利润表“总费用”，`expenses_core` 用于“扣除非经后净利润”的四费口径（未填时同 `expenses`），`expenses_monthly` 用于 Control List 和 BBB 的每月现金消耗；三者不要混用。企业给的总成本费用含 COGS 时，`expenses` 用总成本费用，`expenses_core` 仍用期间费用/四费，避免非经口径重复扣 COGS。`basis` 必须和原始资料的覆盖期间一致。
+
+## 云端文件夹
+
+`pull` 和 `push` 需要飞书云文档文件夹 token。让用户给文件夹链接；token 是链接中 `/folder/` 后面的一段。没有授权时不要反复重试，先让用户在飞书完成授权。
+
