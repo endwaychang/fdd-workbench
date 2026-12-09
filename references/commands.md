@@ -42,6 +42,8 @@ check
 
 `settings --template` 成功后会把模板三张主表里的企业自动登记进来；换模板或补登记用 `seed`。
 
+模板优先给共享盘上的那一份：`--template` 后面可以直接跟飞书文件链接或 file token，比如 `settings --template https://xxx.feishu.cn/file/boxcnXXXX`，它会下载到 `data\assets\ControlList.xlsx` 再登记。给本地路径也照样支持。下载后打不开的非 Excel 文件会给出告警，不会中断。
+
 导入报告里的三种归属结果：
 
 - `未登记企业：X，先登记再导入`：问用户企业简称和别名，`register --name X --alias ...` 后重跑 `import`。

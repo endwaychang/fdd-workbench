@@ -26,7 +26,7 @@ py -3 scripts\fdd.py <命令>
 出 Control List 前必须有模板。先跑 `scripts\fdd.exe status --period <期间>` 看“模板存在”：
 
 - 为“是”，直接往下走；
-- 为“否”，让用户给出上期 Control List 的本地路径，执行 `scripts\fdd.exe settings --template "<路径>"`，再继续。不要自己拼一份模板。
+- 为“否”，让用户给出上期 Control List 的路径或飞书文件链接（共享盘那份优先），执行 `scripts\fdd.exe settings --template "<路径或链接>"`，再继续。给链接时会自动下载到本机 `data\assets\ControlList.xlsx`，并把模板里的企业一并登记。不要自己拼一份模板。
 
 先读 `references/commands.md` 了解参数，不要凭记忆拼命令。
 
@@ -37,6 +37,7 @@ py -3 scripts\fdd.py <命令>
 | 内容 | 先用 | 退回本地 |
 |---|---|---|
 | 企业口径 | `scripts\fdd.exe ledger --pull --company <企业> --period <期间>`，读飞书企业口径台账 | 台账没登记这一家/这一期，用本机 recipe |
+| Control List 模板 | 共享盘上的文件链接：`settings --template "https://.../file/<token>"`，自动下载到 `data\assets` | 用户只给本机路径时用 `settings --template "<路径>"` |
 | 本期资料 | 云文档文件夹：`scripts\fdd.exe pull --folder <文件夹token> --period <期间>` | 用户直接给本地路径或压缩包时用 `import` |
 | 成品 | `scripts\fdd.exe push --folder <文件夹token> --path <outputs目录>` 推到共享文件夹 | 用户明确只要本机文件 |
 

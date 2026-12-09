@@ -126,10 +126,32 @@ def cmd_settings(args):
     current = dict(settings())
     current["id"] = "default"
     if args.template:
-        path = Path(args.template).expanduser().resolve()
-        if not path.exists():
-            raise ValueError("模板文件不存在：" + str(path))
-        current["template"] = str(path)
+        raw = str(args.template).strip()
+        token = ""
+        local = Path(raw).expanduser()
+        if raw.lower().startswith("http"):
+            tail = raw.split("?")[0].rstrip("/").split("/")[-1]
+            token = tail if len(tail) >= 15 else ""
+        elif not local.exists() and "/" not in raw and "\\" not in raw and len(raw) >= 15:
+            token = raw
+        if token:
+            assets = store.DATA / "assets"
+            assets.mkdir(parents=True, exist_ok=True)
+            run_lark("drive", "+download", "--file-token", token, "--output", "ControlList.xlsx",
+                     "--overwrite", cwd=assets.resolve())
+            path = (assets / "ControlList.xlsx").resolve()
+            if not path.is_file():
+                raise ValueError("共享盘下载模板失败，检查文件 token 与飞书授权")
+            current["template"] = str(path)
+            current["template_token"] = token
+            current["template_source"] = raw
+        else:
+            path = local.resolve()
+            if not path.exists():
+                raise ValueError("模板文件不存在：" + str(path))
+            current["template"] = str(path)
+            current["template_source"] = "本机文件"
+            current.pop("template_token", None)
     if args.fx:
         pairs = {}
         for item in args.fx.split(","):
@@ -140,25 +162,40 @@ def cmd_settings(args):
         current.setdefault("fx", {}).update(pairs)
     if args.template or args.fx:
         store.put("settings", current)
-    seeded = seed_companies() if args.template else []
+    seeded, warn = [], ""
+    if args.template:
+        try:
+            seeded = seed_companies()
+        except Exception as exc:
+            warn = "模板打不开或不是 Excel：" + str(exc)[:120]
     fx = current.get("fx", {})
     template = current.get("template", "")
     exists = bool(template) and Path(template).is_file()
+    names = []
+    if exists:
+        try:
+            names = template_company_names(template)
+        except Exception as exc:
+            warn = warn or ("模板打不开或不是 Excel：" + str(exc)[:120])
     report = {
         "模板": template,
+        "模板来源": current.get("template_source", ""),
         "模板存在": exists,
         "汇率": fx,
-        "模板企业数": len(template_company_names(template)) if exists else 0,
+        "模板企业数": len(names),
         "新登记企业": seeded,
+        "模板告警": warn,
     }
     if args.json:
         return out(report, True)
     return out(
         "模板：" + (template or "未设置") + "\n"
+        + "模板来源：" + (report["模板来源"] or "未设置") + "\n"
         + "模板存在：" + ("是" if exists else "否") + "\n"
         + "模板企业数：" + str(report["模板企业数"]) + "\n"
         + "新登记企业：" + (("、".join(seeded)) if seeded else "无") + "\n"
         + "汇率：" + json.dumps(fx, ensure_ascii=False)
+        + (("\n告警：" + report["模板告警"]) if report["模板告警"] else "")
     )
 
 
