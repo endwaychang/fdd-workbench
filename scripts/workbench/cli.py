@@ -13,7 +13,7 @@ import warnings
 from decimal import Decimal
 from pathlib import Path
 
-from . import store, reports, risk, readers, profile, materials
+from . import store, reports, risk, readers, profile, materials, shared
 from . import recipes as rulebook
 from .domain import Period, DEFAULT_COMPONENTS, normalized
 from .exporter import export
@@ -943,13 +943,110 @@ def cmd_push(args):
     return out("已推送 " + str(local) + "：" + summary[:300])
 
 
-LEDGER_BASE = "VdQpbKFhDaXaZIsOX0wclGgynNe"
-LEDGER_TABLE = "tblI6aLqJ5dVcRLU"
+LEDGER_BASE = shared.LEDGER_BASE
+LEDGER_TABLE = shared.LEDGER_TABLE
+LEDGER_RULES_TABLE = shared.LEDGER_RULES_TABLE
+LEDGER_FX_TABLE = shared.LEDGER_FX_TABLE
+RULE_ACCOUNTS = shared.RULE_ACCOUNTS
 
 
 def ledger_target():
     conf = settings()
     return conf.get("ledger_base") or LEDGER_BASE, conf.get("ledger_table") or LEDGER_TABLE
+
+
+def ledger_rules_table():
+    return settings().get("ledger_rules_table") or LEDGER_RULES_TABLE
+
+
+def ledger_fx_table():
+    return settings().get("ledger_fx_table") or LEDGER_FX_TABLE
+
+
+def pull_ledger_rows(base, table, filename, limit=2000):
+    work = store.DATA / "ledger"
+    work.mkdir(parents=True, exist_ok=True)
+    run_lark(
+        "base", "+record-list", "--base-token", base, "--table-id", table,
+        "--format", "ndjson", "--limit", str(limit),
+        "--output", filename, "--overwrite", cwd=work.resolve(),
+    )
+    rows, path = [], work / filename
+    if path.exists():
+        for line in path.read_text(encoding="utf8").splitlines():
+            line = line.strip()
+            if line:
+                rows.append(flatten_ledger_row(json.loads(line)))
+        path.unlink()
+    return rows
+
+
+def company_row_match(company_arg):
+    """台账按企业名匹配：先认已登记企业的名称与别名，认不到就按字面模糊比。"""
+    wanted = normalized(company_arg)
+    try:
+        company = company_named(company_arg)
+    except (KeyError, ValueError):
+        company = None
+    if company:
+        names = {normalized(company["name"])}
+        names |= {normalized(alias) for alias in company.get("aliases", [])}
+        return wanted, names
+    return wanted, {wanted}
+
+
+def filter_rows_by_company(rows, company_arg):
+    wanted, names = company_row_match(company_arg)
+    return [
+        r for r in rows
+        if normalized(r.get("企业", "")) in names
+        or wanted in normalized(r.get("企业", ""))
+        or normalized(r.get("企业", "")) in wanted
+    ]
+
+
+def apply_rules_to_recipe(company_arg, rules):
+    """把共享取数要求落进这家企业的本机口径；企业还没登记时报出来，等资料到了再说。"""
+    try:
+        company = company_named(company_arg)
+    except ValueError:
+        return {"企业": company_arg, "已加科目": [],
+                "待人工": ["企业还没登记，等这一期的资料到了、引擎登记企业后再跑一次 --apply"],
+                "版本": None}
+    current = dict(recipes().get(company["id"], {}))
+    comp, added, unknown = shared.merge_components(
+        current.get("components") or DEFAULT_COMPONENTS, rules)
+    if not added and not unknown:
+        return None
+    note = "按共享取数要求调整：" + ("、".join(added) if added else "无自动可加项，需人工确认")
+    saved = store.put(
+        "recipe",
+        {
+            **current,
+            "id": company["id"],
+            "company": company["id"],
+            "name": company["name"],
+            "components": comp,
+            "note": note,
+            "version": current.get("version", 0) + 1,
+        },
+        "ledger-rules",
+    )
+    return {"企业": company["name"], "已加科目": added, "待人工": unknown, "版本": saved.get("version")}
+
+
+def apply_shared_fx(fx_rows):
+    """共享汇率表里的“当前/全部”行覆盖本机设置；历史期不改。"""
+    pairs = shared.fx_pairs(fx_rows)
+    if not pairs:
+        return {}
+    current = dict(settings())
+    current["id"] = "default"
+    current.setdefault("fx", {}).update(pairs)
+    current["fx_source"] = "共享台账·汇率表"
+    current["fx_fetched"] = shared.stamp()
+    store.put("settings", current)
+    return pairs
 
 
 def flatten_ledger_row(row):
@@ -978,71 +1075,91 @@ def cmd_ledger(args):
         cached = None
     pulled = False
     if args.pull or not cached:
-        work = store.DATA / "ledger"
-        work.mkdir(parents=True, exist_ok=True)
-        summary = run_lark(
+        (store.DATA / "ledger").mkdir(parents=True, exist_ok=True)
+        summary = run_lark(  # 先探一次连通性，失败直接报出来
             "base", "+record-list", "--base-token", base, "--table-id", table,
-            "--format", "ndjson", "--limit", str(args.limit),
-            "--output", "ledger.ndjson", "--overwrite", cwd=work.resolve(),
+            "--format", "ndjson", "--limit", "1", "--output", "probe.ndjson",
+            "--overwrite", cwd=(store.DATA / "ledger").resolve(),
         )
-        rows = []
-        path = work / "ledger.ndjson"
-        if path.exists():
-            for line in path.read_text(encoding="utf8").splitlines():
-                line = line.strip()
-                if line:
-                    rows.append(flatten_ledger_row(json.loads(line)))
-            path.unlink()
+        rows = pull_ledger_rows(base, table, "ledger.ndjson", args.limit)
+        rules = pull_ledger_rows(base, ledger_rules_table(), "rules.ndjson")
+        fxs = pull_ledger_rows(base, ledger_fx_table(), "fx.ndjson")
         cached = store.put(
             "ledger",
             {"id": "default", "base": base, "table": table, "rows": rows,
-             "count": len(rows), "fetched": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+             "count": len(rows), "rules": rules, "fx": fxs,
+             "fetched": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
              "note": summary[:200]},
             "ledger-pull",
         )
         pulled = True
     rows = cached.get("rows", [])
+    all_rules = cached.get("rules", [])
+    fx_rows = cached.get("fx", [])
+    rules = all_rules
     if args.company:
-        wanted = normalized(args.company)
-        try:
-            company = company_named(args.company)
-        except (KeyError, ValueError):
-            company = None
-        if company:
-            names = {normalized(company["name"])}
-            names |= {normalized(alias) for alias in company.get("aliases", [])}
-        else:
-            names = {wanted}
-        rows = [
-            r for r in rows
-            if normalized(r.get("企业", "")) in names
-            or wanted in normalized(r.get("企业", ""))
-            or normalized(r.get("企业", "")) in wanted
-        ]
+        rows = filter_rows_by_company(rows, args.company)
+        rules = filter_rows_by_company(all_rules, args.company)
     if args.period:
         label = period(args.period).label
         rows = [r for r in rows if r.get("期间", "") == label or r.get("期间", "").startswith(label)]
     if not args.all:
         rows = [r for r in rows if r.get("启用", "").startswith("是")]
+        rules = [r for r in rules if r.get("启用", "").startswith("是")]
+    applied = None
+    if getattr(args, "apply", False):
+        if not args.company:
+            raise ValueError("--apply 需要同时给 --company：一次只改一家企业的口径")
+        applied = apply_rules_to_recipe(args.company, rules)
+    fx_applied = {}
+    if pulled:
+        fx_applied = apply_shared_fx(fx_rows)
     if args.json:
         return out({"台账": {"base": base, "table": table, "条数": cached.get("count"),
                             "拉取时间": cached.get("fetched"), "本次刷新": pulled},
-                    "记录": rows}, True)
+                    "记录": rows, "取数要求": rules, "汇率": fx_rows,
+                    "已应用": applied, "汇率已同步": fx_applied}, True)
     lines = [
         f"台账 {base} / {table}：共 {cached.get('count', 0)} 行，拉取于 {cached.get('fetched', '未拉取')}"
         + ("（本次已从共享台账刷新）" if pulled else "")
     ]
-    if not rows:
-        lines.append("没有匹配的记录：台账里没登记这一家或这一期，按本机 recipe 走，或先让人补台账。")
-        return out("\n".join(lines))
-    for r in rows:
-        lines.append(
-            "- " + " | ".join([
-                r.get("企业", ""), r.get("期间", ""), r.get("字段", ""),
-                r.get("表页", ""), r.get("列标题", ""),
-                r.get("累计/当期", ""), r.get("处理方式", ""), r.get("备注", ""),
-            ]).strip(" |")
-        )
+    if rows:
+        for r in rows:
+            lines.append(
+                "- " + " | ".join([
+                    r.get("企业", ""), r.get("期间", ""), r.get("字段", ""),
+                    r.get("表页", ""), r.get("列标题", ""),
+                    r.get("累计/当期", ""), r.get("处理方式", ""), r.get("备注", ""),
+                ]).strip(" |")
+            )
+    else:
+        lines.append("台账里没登记这一家或这一期：按本机 recipe 走，或先让人补台账。")
+    if rules:
+        lines.append("")
+        lines.append("取数要求（共享表，逐条照做，别按默认口径）：")
+        for r in rules:
+            lines.append("- " + " | ".join([
+                r.get("编号", ""), r.get("企业", ""), r.get("表页", ""), r.get("指标", ""),
+                r.get("类别", ""), r.get("要求", ""),
+            ]).strip(" |"))
+    elif args.company:
+        lines.append("")
+        lines.append("取数要求：这家没有登记特殊要求，按默认口径取。")
+    if fx_rows:
+        lines.append("")
+        lines.append("汇率（共享）：" + "；".join(
+            f"{r.get('币种', '')} {r.get('汇率', '')}（{r.get('生效期间', '')}）" for r in fx_rows))
+        if fx_applied:
+            lines.append("已用共享汇率覆盖本机设置：" + "、".join(f"{k}={v}" for k, v in fx_applied.items()))
+    if applied:
+        lines.append("")
+        if applied.get("版本") is None:
+            lines.append("口径没动：" + "；".join(applied["待人工"]))
+        else:
+            lines.append(f"已写入口径：{applied['企业']} 第 {applied['版本']} 版，加科目 "
+                         + ("、".join(applied["已加科目"]) if applied["已加科目"] else "无"))
+            if applied["待人工"]:
+                lines.append("以下要求引擎不能自动落：" + "；".join(applied["待人工"]))
     lines.append("台账优先：这些字段按上表的表页与列标题取；与上次不同的，先在会话里说明差异再出表。")
     return out("\n".join(lines))
 
@@ -1084,6 +1201,15 @@ def diagnose():
         items.append(("企业口径台账", f"{ledger['count']} 行，拉取于 {ledger.get('fetched', '')}", True))
     else:
         items.append(("企业口径台账", "还没拉过，开工前跑 ledger --pull", True))
+    if ledger and ledger.get("rules"):
+        items.append(("共享取数要求", f"{len(ledger['rules'])} 条，同次拉取", True))
+    else:
+        items.append(("共享取数要求", "还没拉过，开工前跑 ledger --pull", True))
+    fx = settings().get("fx", {})
+    items.append(("汇率",
+                  ("、".join(f"{k} {v}" for k, v in fx.items())
+                   + (f"（来自{settings().get('fx_source')}）" if settings().get("fx_source") else "（本机设置）")
+                   if fx else "未设置"), True))
     try:
         items.append(("云文档通道", lark_cli(), True))
     except Exception:
@@ -1351,6 +1477,8 @@ def main(argv=None):
     p.add_argument("--base", help="台账 base token，默认用内置的共享台账")
     p.add_argument("--table", help="台账 table id，默认用内置的共享台账")
     p.add_argument("--limit", type=int, default=1000)
+    p.add_argument("--apply", action="store_true",
+                   help="把该企业的共享取数要求（加科目/费用去研发）写进本机口径，需同时给 --company")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_ledger)
 

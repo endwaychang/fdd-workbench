@@ -37,11 +37,15 @@ py -3 scripts\fdd.py <命令>
 | 内容 | 先用 | 退回本地 |
 |---|---|---|
 | 企业口径 | `scripts\fdd.exe ledger --pull --company <企业> --period <期间>`，读飞书企业口径台账 | 台账没登记这一家/这一期，用本机 recipe |
+| 取数特殊要求 | 同一次 `ledger --pull` 一起拉共享“取数要求”表：加科目、费用去研发、合并范围、币种等逐条照做 | 本机 recipe 的 note |
+| 汇率 | 同一次 `ledger --pull` 一起拉共享“汇率”表，`当前/全部` 两行自动覆盖本机 `fx`；历史期行不覆盖 | 本机 settings 的 fx |
 | Control List 模板 | 共享盘上的文件链接：`settings --template "https://.../file/<token>"`，自动下载到 `data\assets` | 用户只给本机路径时用 `settings --template "<路径>"` |
 | 本期资料 | 云文档文件夹：`scripts\fdd.exe pull --folder <文件夹token> --period <期间>` | 用户直接给本地路径或压缩包时用 `import` |
 | 成品 | `scripts\fdd.exe push --folder <文件夹token> --path <outputs目录>` 推到共享文件夹 | 用户明确只要本机文件 |
 
 台账是口径的权威：`启用`为是的行，按它写的表页和列标题取数；与上次口径不一致时，先把差异说清楚，再按台账出表，不要默默沿用旧口径。台账拉不动（未授权、断网）时用上次缓存，并说明“这次用的是 X 月 X 日的台账”。
+
+取数要求同理：它列的是“这家这家必须这么取”，比默认口径优先。`ledger` 输出里“取数要求”段有内容就必须逐条落地；引擎能自动转成科目的只有资金加短期投资/其他权益工具投资/债权投资/可供出售金融资产/长期债券投资/Investment、借款加一年内到期的非流动负债/其他非流动负债/董事借款，以及费用去研发这几类，其余（合并范围、季报换算、剔除利息、备注非经）按原文人工执行并在交付说明里写明。汇率一律用共享表的数，不要用记忆里的 6.7/0.85。
 
 ## 判断要做什么
 
@@ -92,7 +96,10 @@ scripts\fdd.exe approve --company <企业> --period FY26.9 --candidate-id <候�
 
 ```
 scripts\fdd.exe recipe --company <企业> --period FY26.9 --file recipe.json
+scripts\fdd.exe ledger --company <企业> --apply   # 取数要求里的加科目/费用去研发直接写进口径
 ```
+
+共享“取数要求”表里这家企业有记录的，`--apply` 会把能自动转成科目的部分写进 `components`，剩下的原文在输出的“待人工”里逐条列出来；企业还没登记（本期资料没到）时它会直说等资料到了再跑。新企业第一次 `register` / `seed` 时也会按名称自动带上这些科目，不用重复跑。
 
 `components.expenses` 是利润表“总费用”的组成科目，`components.expenses_core` 是“扣除非经”只应扣的四费口径（没有就默认同 `expenses`），`components.expenses_monthly` 是月均现金消耗的成本费用口径；三者可以不同。企业明确给“总成本费用（含 COGS）”时，`expenses` 用总成本费用，`expenses_core` 仍用四费/期间费用，避免非经口径重复扣 COGS。`basis.months/start/end` 记录资料实际覆盖期间，月均必须按 `basis.months` 除，不能按自然季度或全年硬除。
 

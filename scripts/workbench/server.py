@@ -117,7 +117,9 @@ def seed_companies(names=None):
         key = normalized(name)
         if not name or key in known or key in TEMPLATE_SKIP:
             continue
-        store.put("company", {"id": store.uid()[:12], "name": name, "aliases": []})
+        uid = store.uid()[:12]
+        store.put("company", {"id": uid, "name": name, "aliases": []})
+        _apply_shared_rules({"id": uid, "name": name, "aliases": []})
         known.add(key)
         added.append(name)
     return added
@@ -133,12 +135,35 @@ def register_company(name, aliases=None):
         known = {normalized(c["name"]), *(normalized(a) for a in c.get("aliases", []))}
         if normalized(name) in known:
             return c, []
-    return (
-        store.put(
-            "company",
-            {"id": store.uid()[:12], "name": name, "aliases": wanted[1:]},
-        ),
-        wanted[1:],
+    company = store.put(
+        "company",
+        {"id": store.uid()[:12], "name": name, "aliases": wanted[1:]},
+    )
+    _apply_shared_rules(company)
+    return company, wanted[1:]
+
+
+def _apply_shared_rules(company):
+    """新登记的企业如果共享“取数要求”里有记录，直接把加科目写进口径，免得漏取。"""
+    from . import shared
+
+    rules = shared.rules_for(company)
+    if not rules:
+        return None
+    comp, added, _ = shared.merge_components(None, rules)
+    if not added:
+        return None
+    return store.put(
+        "recipe",
+        {
+            "id": company["id"],
+            "company": company["id"],
+            "name": company["name"],
+            "components": comp,
+            "note": "按共享取数要求自动带入口径：" + "、".join(added),
+            "version": 1,
+        },
+        "ledger-rules",
     )
 
 
