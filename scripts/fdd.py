@@ -14,6 +14,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 os.environ.setdefault("FDD_HOME", str(Path.home() / "FDD工作台"))
 
+# 打包成 exe 后，读取子进程用 "__parse__" 回到自己，参数与 -m workbench.worker 一致。
+if len(sys.argv) > 1 and sys.argv[1] == "__parse__":
+    from workbench.worker import main as parse_main
+
+    sys.argv = [sys.argv[0], *sys.argv[2:]]
+    parse_main()
+    raise SystemExit(0)
+
 from workbench.cli import main
 
 if __name__ == "__main__":

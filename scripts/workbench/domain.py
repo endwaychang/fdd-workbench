@@ -38,17 +38,24 @@ def folder_identity(name, registry):
     return matches[0], period
 
 
+OUTSIDE_FOLDER = "不在企业文件夹内，已跳过"
+
+
 def assign_company(parts, registry):
     hits = [folder_identity(p, registry) for p in parts]
     hits = [h for h in hits if h[0]]
     companies = {h[0] for h in hits}
     periods = {h[1] for h in hits if h[1]}
     if len(companies) != 1:
-        return (
-            None,
-            None,
-            "未识别企业" if not companies else "目录内包含多个企业名，需人工分配",
-        )
+        if companies:
+            return None, None, "目录内包含多个企业名，需人工分配"
+        named = [p for p in parts if PERIOD_SUFFIX.search(p)]
+        if not named:
+            return None, None, OUTSIDE_FOLDER
+        base = PERIOD_SUFFIX.sub("", named[-1]).strip()
+        if not base:
+            return None, None, OUTSIDE_FOLDER
+        return None, None, f"未登记企业：{base}，先登记再导入"
     if len(periods) > 1:
         return next(iter(companies)), None, "目录期间冲突，需人工确认"
     return next(iter(companies)), next(iter(periods), None), None
@@ -288,7 +295,21 @@ def compute(facts, period, fx, components=None, basis=None):
             "inputs": [fieldids[k] for k in keys if k in fieldids],
         }
 
-    make("funds", components["funds"], sum, " + ".join(components["funds"]))
+    def make_partial(key, keys, fn, expression):
+        """组成科目按明细表口径汇总：表里没有的行视为零，但把用到和缺席的都写明。"""
+        present = [k for k in keys if k in values]
+        absent = [k for k in keys if k not in values]
+        result[key] = {
+            "label": METRICS[key],
+            "value": str(fn([values[k] for k in present])) if present else None,
+            "missing": [METRICS[key] + "组成科目"] if not present else [],
+            "expression": expression,
+            "used": present,
+            "absent": absent,
+            "inputs": [fieldids[k] for k in present],
+        }
+
+    make_partial("funds", components["funds"], sum, " + ".join(components["funds"]))
     make(
         "operating_monthly",
         ["经营活动产生的现金流量净额"],
@@ -297,13 +318,13 @@ def compute(facts, period, fx, components=None, basis=None):
     )
     # Expense source keeps its accounting sign. A negative finance expense remains income.
     expenses_monthly = components.get("expenses_monthly") or components["expenses"]
-    make(
+    make_partial(
         "expense_monthly",
         expenses_monthly,
         lambda v: -sum(v) / months,
         "-(" + " + ".join(expenses_monthly) + f") / {months}个月",
     )
-    make(
+    make_partial(
         "borrowings",
         components["borrowings"],
         lambda v: -sum(v),

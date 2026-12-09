@@ -94,7 +94,8 @@ def draft(company, period, facts, fx, recipe, runway_months=6, materials=()):
         if not cost:
             text += "；营业成本为0或未取到，毛利率不可直接比较，需核实成本完整性"
         text += "。"
-        asks = "请按产品/业务线提供收入、成本与毛利明细，并说明毛利率变动原因；营业成本为0时请说明成本完整性。"
+        asks = "请按产品/业务线提供收入、成本与毛利明细，并说明毛利率变动原因"
+        asks += "；营业成本为0或未取到时请说明成本完整性。" if not cost else "。"
         add(text, asks, ["revenue", "profit"])
 
     expenses = [x for x in ("销售费用", "管理费用", "研发费用", "财务费用") if field(x) is not None]

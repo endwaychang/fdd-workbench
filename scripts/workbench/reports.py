@@ -378,16 +378,17 @@ def prepare_formulas(plan):
         def ref(field):
             return refs[(company["id"], field)]
         def total(fields):
-            return "+".join(ref(f) for f in fields)
+            used = [f for f in fields if (company["id"], f) in refs]
+            return "+".join(ref(f) for f in used)
         if metrics["funds"]["value"] is not None:
-            formulas["funds"] = "=" + total(components["funds"])
+            formulas["funds"] = "=" + total(metrics["funds"].get("used") or components["funds"])
         if metrics["operating_monthly"]["value"] is not None:
             formulas["operating_monthly"] = "=" + ref("经营活动产生的现金流量净额") + "/" + str(company["basis"]["months"])
         if metrics["expense_monthly"]["value"] is not None:
-            expense_fields = components.get("expenses_monthly") or components["expenses"]
+            expense_fields = metrics["expense_monthly"].get("used") or components.get("expenses_monthly") or components["expenses"]
             formulas["expense_monthly"] = "=-(" + total(expense_fields) + ")/" + str(company["basis"]["months"])
         if metrics["borrowings"]["value"] is not None:
-            formulas["borrowings"] = "=-(" + total(components["borrowings"]) + ")"
+            formulas["borrowings"] = "=-(" + total(metrics["borrowings"].get("used") or components["borrowings"]) + ")"
         if metrics["net_assets"]["value"] is not None:
             formulas["net_assets"] = "=" + (ref("所有者权益合计") if (company["id"], "所有者权益合计") in refs else ref("资产总计") + "-" + ref("负债合计"))
         for key, field in [("revenue", "营业收入"), ("profit", "净利润")]:

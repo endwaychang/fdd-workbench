@@ -6,6 +6,7 @@ from pathlib import Path
 import json, traceback, urllib.parse, threading, webbrowser, argparse, subprocess, sys, secrets, os, re
 from . import store, readers, reports
 from .domain import (
+    OUTSIDE_FOLDER,
     Period,
     number,
     DEFAULT_COMPONENTS,
@@ -19,6 +20,13 @@ from .sources import financial_file
 POOL = ThreadPoolExecutor(max_workers=1)
 EXPORT_LOCK = threading.Lock()
 TOKEN = secrets.token_urlsafe(24)
+
+
+def worker_command(*argv):
+    """读取子进程的命令行。打包成 exe 后 sys.executable 就是本程序，不能再传 Python 参数。"""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "__parse__", *argv]
+    return [sys.executable, "-B", "-X", "utf8", "-m", "workbench.worker", *argv]
 
 
 def bundled_template():
@@ -55,6 +63,83 @@ def settings():
 
 def companies():
     return store.all_records("company")
+
+
+TEMPLATE_SHEETS = ("Cash Report", "Revenue Report", "Profit Report")
+TEMPLATE_SKIP = {"合计", "小计", "总计", "企业名称", "公司名称", "备注", "企业"} | {
+    "total",
+    "subtotal",
+    "company",
+}
+
+
+def template_company_names(path):
+    """模板里已经有的企业简称：三张主表 B 列第 3 行起。"""
+    import warnings
+    from openpyxl import load_workbook
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        book = load_workbook(path, read_only=True, data_only=True)
+    names = []
+    try:
+        for title in TEMPLATE_SHEETS:
+            if title not in book.sheetnames:
+                continue
+            for (value,) in book[title].iter_rows(
+                min_row=3, min_col=2, max_col=2, values_only=True
+            ):
+                text = str(value).strip() if value is not None else ""
+                if not text or normalized(text) in TEMPLATE_SKIP:
+                    continue
+                if text not in names:
+                    names.append(text)
+    finally:
+        book.close()
+    return names
+
+
+def seed_companies(names=None):
+    """把模板里已有的企业一次性登记进本机名录，新机器不必手工建 100 多家。"""
+    template = settings().get("template") or ""
+    if names is None:
+        names = (
+            template_company_names(template)
+            if template and Path(template).is_file()
+            else []
+        )
+    known = set()
+    for c in companies():
+        known.add(normalized(c["name"]))
+        known.update(normalized(a) for a in c.get("aliases", []))
+    added = []
+    for name in names:
+        key = normalized(name)
+        if not name or key in known or key in TEMPLATE_SKIP:
+            continue
+        store.put("company", {"id": store.uid()[:12], "name": name, "aliases": []})
+        known.add(key)
+        added.append(name)
+    return added
+
+
+def register_company(name, aliases=None):
+    """登记一家企业；简称或别名已存在时返回原记录，不重复建。"""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("企业简称不能为空")
+    wanted = [name, *[a.strip() for a in (aliases or []) if a and a.strip()]]
+    for c in companies():
+        known = {normalized(c["name"]), *(normalized(a) for a in c.get("aliases", []))}
+        if normalized(name) in known:
+            return c, []
+    return (
+        store.put(
+            "company",
+            {"id": store.uid()[:12], "name": name, "aliases": wanted[1:]},
+        ),
+        wanted[1:],
+    )
 
 
 def recipes():
@@ -96,18 +181,12 @@ def parse_file(f, job=None):
         else:
             # Parsing runs in its own bounded process. UI survives timeout or worker failure.
             proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    "-X",
-                    "utf8",
-                    "-m",
-                    "workbench.worker",
+                worker_command(
                     f["snapshot"],
                     f["ext"],
                     str(cache),
                     f['name'],
-                ],
+                ),
                 cwd=store.CODE,
                 capture_output=True,
                 text=True,
@@ -161,12 +240,17 @@ def retry(company=None, period=None):
 def run_import(job):
     try:
         job = store.put("job", {**job, "state": "running"})
+        seed_companies()
         files, errors = ingest(job["source"], companies(), job["id"], job["period"])
         job["errors"] = errors
         for n, f in enumerate(files):
-            if f.get("assignment_issue"):
-                job["errors"].append(f["name"] + "：" + f["assignment_issue"])
-            if re.search(r"(^|[\\/])BBB[-_ ]", f["name"], re.I):
+            issue = f.get("assignment_issue") or ""
+            if issue == OUTSIDE_FOLDER:
+                f.update(status="unassigned", issues=[OUTSIDE_FOLDER])
+            elif issue:
+                job["errors"].append(f["name"] + "：" + issue)
+                f.update(status="failed", issues=[issue])
+            elif re.search(r"(^|[\\/])BBB[-_ ]", f["name"], re.I):
                 f.update(
                     status="historical_reference",
                     issues=["历史BBB仅作参考，不当作本期原始财报取数"],
@@ -258,6 +342,12 @@ def finalize_plan(plan):
 def approve(data):
     period = Period.parse(data["period"])
     company = data["company"]
+    candidate = store.get("candidate", data["candidate_id"]) if data.get("candidate_id") else None
+    if candidate:
+        # 批量确认时只给候选 id 也应可用：缺的字段从候选值补齐。
+        for key in ("field", "kind", "value", "currency", "unit", "scope", "start", "end"):
+            if data.get(key) in (None, ""):
+                data[key] = candidate.get(key)
     kinds=field_kinds()
     if data.get("field") not in kinds:
         raise ValueError("请选择已登记的标准字段")
@@ -268,7 +358,7 @@ def approve(data):
     if company not in {c["id"] for c in companies()}:
         raise ValueError("企业未注册")
     if data.get("candidate_id"):
-        c = store.get("candidate", data["candidate_id"])
+        c = candidate or store.get("candidate", data["candidate_id"])
         if c["company"] != company:
             raise ValueError("候选值不属于这家企业")
         if (
@@ -590,6 +680,12 @@ class Handler(BaseHTTPRequestHandler):
                 from .risk import draft
 
                 company = store.get("company", data["company"])
+                mine = [
+                    f for f in store.all_records("file")
+                    if f.get("company") == company["id"] and f.get("period") == data["period"]
+                ]
+                from .materials import read_materials
+
                 return self.send(
                     draft(
                         company,
@@ -597,6 +693,7 @@ class Handler(BaseHTTPRequestHandler):
                         store.all_records("fact"),
                         settings()["fx"],
                         recipes().get(data["company"], {}),
+                        materials=read_materials(mine),
                     )
                 )
             if self.path == "/api/company":

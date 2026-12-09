@@ -9,6 +9,8 @@ same records and audit trail as the page, so both views stay consistent.
 import argparse
 import json
 import sys
+import warnings
+from decimal import Decimal
 from pathlib import Path
 
 from . import store, reports, risk, readers, profile, materials
@@ -16,7 +18,18 @@ from . import recipes as rulebook
 from .domain import Period, DEFAULT_COMPONENTS, normalized
 from .exporter import export
 from .provenance import period_recipe
-from .server import approve, build_plan, companies, recipes, settings, run_import, retry
+from .server import (
+    approve,
+    build_plan,
+    companies,
+    recipes,
+    register_company,
+    seed_companies,
+    settings,
+    run_import,
+    retry,
+    template_company_names,
+)
 
 REQUIRED = [
     ("资金", ("funds",)),
@@ -127,13 +140,56 @@ def cmd_settings(args):
         current.setdefault("fx", {}).update(pairs)
     if args.template or args.fx:
         store.put("settings", current)
+    seeded = seed_companies() if args.template else []
     fx = current.get("fx", {})
     template = current.get("template", "")
-    report = {"模板": template, "模板存在": bool(template) and Path(template).exists(), "汇率": fx}
-    return out(report, True) if args.json else out(
+    exists = bool(template) and Path(template).is_file()
+    report = {
+        "模板": template,
+        "模板存在": exists,
+        "汇率": fx,
+        "模板企业数": len(template_company_names(template)) if exists else 0,
+        "新登记企业": seeded,
+    }
+    if args.json:
+        return out(report, True)
+    return out(
         "模板：" + (template or "未设置") + "\n"
-        + "模板存在：" + ("是" if report["模板存在"] else "否") + "\n"
+        + "模板存在：" + ("是" if exists else "否") + "\n"
+        + "模板企业数：" + str(report["模板企业数"]) + "\n"
+        + "新登记企业：" + (("、".join(seeded)) if seeded else "无") + "\n"
         + "汇率：" + json.dumps(fx, ensure_ascii=False)
+    )
+
+
+def cmd_register(args):
+    """登记一家企业。新企业、或企业改了简称时先登记，再导入。"""
+    aliases = [a.strip() for a in (args.alias or "").replace("，", ",").split(",") if a.strip()]
+    company, added_aliases = register_company(args.name, aliases)
+    report = {
+        "企业": company["name"],
+        "别名": company.get("aliases", []),
+        "id": company["id"],
+        "新增别名": added_aliases,
+    }
+    if args.json:
+        return out(report, True)
+    return out(
+        "已登记：" + company["name"]
+        + ("（别名：" + "、".join(company.get("aliases", [])) + "）" if company.get("aliases") else "")
+    )
+
+
+def cmd_seed(args):
+    """把模板里已有的企业补登记进本机名录。"""
+    names = template_company_names(args.template) if args.template else None
+    added = seed_companies(names)
+    report = {"模板企业数": len(names) if names is not None else "按当前模板", "新登记": len(added), "企业": added}
+    if args.json:
+        return out(report, True)
+    return out(
+        "新登记企业 " + str(len(added)) + " 家"
+        + ("：" + "、".join(added) if added else "（模板里的企业都已在名录中）")
     )
 
 
@@ -225,7 +281,9 @@ def cmd_import(args):
     rows = [
         {"文件": f["name"], "企业": f.get("company"), "期间": f.get("period"),
          "状态": f.get("status"), "候选": f.get("candidate_count", 0),
-         "问题": (f.get("issues") or []) + ([f["assignment_issue"]] if f.get("assignment_issue") else [])}
+         "问题": list(dict.fromkeys(
+             [*(f.get("issues") or []), *([f["assignment_issue"]] if f.get("assignment_issue") else [])]
+         ))}
         for f in files
     ]
     if args.json:
@@ -297,7 +355,7 @@ def cmd_candidates(args):
     label = period(args.period).label
     items = candidates_for(company, label, args.field)
     rows = [
-        {"候选": c["id"][:12], "字段": c["field"], "值": c["value"],
+        {"候选": c["id"], "字段": c["field"], "值": c["value"],
          "列标题": c.get("column_header", ""), "表": c.get("sheet", ""),
          "位置": c.get("cell", ""), "文件": Path(c["source"]).name if c.get("source") else "",
          "来源公式": c.get("source_formula")}
@@ -514,9 +572,19 @@ def cmd_plan(args):
         return out(summary, True)
     lines = [f"{summary['报告']} {label}：{summary['企业数']} 家企业"]
     for r in summary["结果"]:
-        values = "，".join(f"{k}={v}" for k, v in r.items() if k not in ("企业", "待补"))
+        values = "，".join(
+            f"{k}={shown(v)}" for k, v in r.items() if k not in ("企业", "待补")
+        )
         lines.append(f"- {r['企业']}：{values}" + (f"；待补 {'、'.join(r['待补'])}" if r["待补"] else ""))
     return out("\n".join(lines))
+
+
+def shown(value, digits=2):
+    """报表预览只看到两位小数，避免把 10.8000000… 直接甩给人。"""
+    try:
+        return f"{Decimal(str(value)).quantize(Decimal('0.01')):,f}"
+    except Exception:
+        return value
 
 
 def cmd_export(args):
@@ -1020,6 +1088,7 @@ def cmd_verify(args):
 
 
 def main(argv=None):
+    warnings.simplefilter("ignore")
     parser = argparse.ArgumentParser(prog="workbench.cli", description="财务工作台命令行")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1143,6 +1212,17 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_dedupe)
+
+    p = sub.add_parser("register", help="登记一家新企业（简称与别名）")
+    p.add_argument("--name", required=True, help="文件夹里用的企业简称")
+    p.add_argument("--alias", default="", help="其他叫法，逗号分隔")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_register)
+
+    p = sub.add_parser("seed", help="把模板里已有的企业补登记进本机名录")
+    p.add_argument("--template", help="从指定模板读取企业名，默认用当前模板")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_seed)
 
     p = sub.add_parser("settings", help="设置模板与汇率")
     p.add_argument("--template", help="Control List 模板路径")

@@ -15,6 +15,8 @@ status       --period FY26.9
 import       --path <文件/文件夹/压缩包> --period FY26.9
 pull         --folder <飞书文件夹token> --period FY26.9
 companies
+register     --name <文件夹里的企业简称> [--alias <其他叫法,逗号分隔>]
+seed         [--template <xlsx>]
 profile      --company <企业> --period FY26.9 [--save]
 candidates   --company <企业> --period FY26.9 [--field <字段>]
 explain      --company <企业> --period FY26.9 --field <字段>
@@ -35,6 +37,16 @@ dedupe       --period FY26.9
 settings     [--template <xlsx>] [--fx "USD=6.7,HKD=0.85"]
 check
 ```
+
+## 企业名录
+
+`settings --template` 成功后会把模板三张主表里的企业自动登记进来；换模板或补登记用 `seed`。
+
+导入报告里的三种归属结果：
+
+- `未登记企业：X，先登记再导入`：问用户企业简称和别名，`register --name X --alias ...` 后重跑 `import`。
+- `不在企业文件夹内，已跳过`：文件没有放进“企业简称/企业简称+期间”文件夹，属正常噪声，不计入缺失。
+- `目录内包含多个企业名` / `目录期间冲突`：不猜，交人工确认。
 
 ## facts.json
 
