@@ -771,8 +771,12 @@ def lark_cli():
         )),
         key=os.path.getmtime, reverse=True,
     )
-    trae = r"C:\Users\20657\.trae-cn\plugins\trae-remote-official\lark\1.0.7\bin\lark-cli.exe"
-    for path in [os.environ.get("FDD_LARK_CLI"), configured, shutil.which("lark-cli"), *bundled, trae]:
+    plugins = sorted(
+        glob.glob(os.path.expanduser("~\\.trae-cn\\plugins\\*\\lark\\*\\bin\\lark-cli.exe"))
+        + glob.glob(os.path.expanduser("~\\AppData\\Local\\Programs\\**\\lark-cli.exe"), recursive=True),
+        key=os.path.getmtime, reverse=True,
+    )
+    for path in [os.environ.get("FDD_LARK_CLI"), configured, shutil.which("lark-cli"), *bundled, *plugins]:
         if path and Path(path).exists():
             return path
     raise ValueError("找不到 lark-cli：安装后重试，或用环境变量 FDD_LARK_CLI 指定路径")
@@ -834,11 +838,52 @@ def cmd_push(args):
     return out("已推送 " + str(local) + "：" + summary[:300])
 
 
+def diagnose():
+    """装在同事机器上时没有自检用例，改为检查这套安装本身能不能干活。"""
+    import importlib
+
+    items = []
+    missing = []
+    for name in ["openpyxl", "pypdf", "pdfplumber", "pypdfium2", "msoffcrypto", "xlrd"]:
+        try:
+            importlib.import_module(name)
+        except Exception:
+            missing.append(name)
+    items.append(("读取依赖", "齐全" if not missing else "缺 " + "、".join(missing), not missing))
+    try:
+        store.DATA.mkdir(parents=True, exist_ok=True)
+        probe = store.DATA / ".write_probe"
+        probe.write_text("ok", encoding="utf8")
+        probe.unlink()
+        items.append(("数据目录", str(store.DATA), True))
+    except Exception as exc:
+        items.append(("数据目录", "不可写：" + str(exc)[:120], False))
+    try:
+        counted = len(store.all_records("file"))
+        items.append(("数据库", f"{counted} 个文件记录", True))
+    except Exception as exc:
+        items.append(("数据库", "打不开：" + str(exc)[:120], False))
+    template = settings().get("template") or ""
+    items.append(("Control List 模板",
+                  template if template and Path(template).is_file() else "未设置，出表前用 settings --template 指定",
+                  True))
+    try:
+        items.append(("云文档通道", lark_cli(), True))
+    except Exception:
+        items.append(("云文档通道", "未找到 lark-cli，只用本地文件时不影响", True))
+    return items
+
+
 def cmd_check(args):
     import subprocess
     if not (Path(__file__).resolve().parents[1] / "tests").is_dir():
-        text = "此安装未包含自检用例；交付前以 verify 结果为准"
-        return out({"通过": True, "输出": text}, True) if args.json else out(text)
+        items = diagnose()
+        bad = [name for name, _, ok in items if not ok]
+        if args.json:
+            return out({"通过": not bad, "检查": {name: value for name, value, _ in items}}, True)
+        text = "\n".join(f"{name}：{value}" for name, value, _ in items)
+        text += "\n" + ("检查通过" if not bad else "检查未通过：" + "、".join(bad))
+        return out(text)
     result = subprocess.run(
         [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
         cwd=store.ROOT, capture_output=True, text=True, encoding="utf8", errors="replace")

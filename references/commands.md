@@ -43,7 +43,7 @@ check
 ```json
 [
   {
-    "company_name": "示例企业A",
+    "company_name": "Anyware",
     "period": "FY26.9",
     "field": "营业收入",
     "value": 1984237,
@@ -90,4 +90,3 @@ check
 ## 云端文件夹
 
 `pull` 和 `push` 需要飞书云文档文件夹 token。让用户给文件夹链接；token 是链接中 `/folder/` 后面的一段。没有授权时不要反复重试，先让用户在飞书完成授权。
-
