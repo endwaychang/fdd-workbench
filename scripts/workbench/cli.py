@@ -906,6 +906,110 @@ def cmd_push(args):
     return out("已推送 " + str(local) + "：" + summary[:300])
 
 
+LEDGER_BASE = "VdQpbKFhDaXaZIsOX0wclGgynNe"
+LEDGER_TABLE = "tblI6aLqJ5dVcRLU"
+
+
+def ledger_target():
+    conf = settings()
+    return conf.get("ledger_base") or LEDGER_BASE, conf.get("ledger_table") or LEDGER_TABLE
+
+
+def flatten_ledger_row(row):
+    flat = {}
+    for key, value in row.items():
+        if key == "record_id":
+            continue
+        if isinstance(value, list):
+            value = "、".join(str(v) for v in value if v is not None)
+        flat[str(key).strip()] = "" if value is None else str(value).strip()
+    return flat
+
+
+def cmd_ledger(args):
+    """企业口径台账：从共享 Base 拉一份缓存到本机，确认取数时以台账为准。"""
+    import datetime
+
+    base, table = ledger_target()
+    base = args.base or base
+    table = args.table or table
+    try:
+        cached = store.get("ledger", "default")
+    except KeyError:
+        cached = None
+    if cached and (cached.get("base") != base or cached.get("table") != table):
+        cached = None
+    pulled = False
+    if args.pull or not cached:
+        work = store.DATA / "ledger"
+        work.mkdir(parents=True, exist_ok=True)
+        summary = run_lark(
+            "base", "+record-list", "--base-token", base, "--table-id", table,
+            "--format", "ndjson", "--limit", str(args.limit),
+            "--output", "ledger.ndjson", "--overwrite", cwd=work.resolve(),
+        )
+        rows = []
+        path = work / "ledger.ndjson"
+        if path.exists():
+            for line in path.read_text(encoding="utf8").splitlines():
+                line = line.strip()
+                if line:
+                    rows.append(flatten_ledger_row(json.loads(line)))
+            path.unlink()
+        cached = store.put(
+            "ledger",
+            {"id": "default", "base": base, "table": table, "rows": rows,
+             "count": len(rows), "fetched": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+             "note": summary[:200]},
+            "ledger-pull",
+        )
+        pulled = True
+    rows = cached.get("rows", [])
+    if args.company:
+        wanted = normalized(args.company)
+        try:
+            company = company_named(args.company)
+        except (KeyError, ValueError):
+            company = None
+        if company:
+            names = {normalized(company["name"])}
+            names |= {normalized(alias) for alias in company.get("aliases", [])}
+        else:
+            names = {wanted}
+        rows = [
+            r for r in rows
+            if normalized(r.get("企业", "")) in names
+            or wanted in normalized(r.get("企业", ""))
+            or normalized(r.get("企业", "")) in wanted
+        ]
+    if args.period:
+        label = period(args.period).label
+        rows = [r for r in rows if r.get("期间", "") == label or r.get("期间", "").startswith(label)]
+    if not args.all:
+        rows = [r for r in rows if r.get("启用", "").startswith("是")]
+    if args.json:
+        return out({"台账": {"base": base, "table": table, "条数": cached.get("count"),
+                            "拉取时间": cached.get("fetched"), "本次刷新": pulled},
+                    "记录": rows}, True)
+    lines = [
+        f"台账 {base} / {table}：共 {cached.get('count', 0)} 行，拉取于 {cached.get('fetched', '未拉取')}"
+        + ("（本次已从共享台账刷新）" if pulled else "")
+    ]
+    if not rows:
+        lines.append("没有匹配的记录：台账里没登记这一家或这一期，按本机 recipe 走，或先让人补台账。")
+        return out("\n".join(lines))
+    for r in rows:
+        lines.append(
+            "- " + " | ".join([
+                r.get("企业", ""), r.get("期间", ""), r.get("字段", ""),
+                r.get("表页", ""), r.get("列标题", ""),
+                r.get("累计/当期", ""), r.get("处理方式", ""), r.get("备注", ""),
+            ]).strip(" |")
+        )
+    lines.append("台账优先：这些字段按上表的表页与列标题取；与上次不同的，先在会话里说明差异再出表。")
+    return out("\n".join(lines))
+
+
 def diagnose():
     """装在同事机器上时没有自检用例，改为检查这套安装本身能不能干活。"""
     import importlib
@@ -935,6 +1039,14 @@ def diagnose():
     items.append(("Control List 模板",
                   template if template and Path(template).is_file() else "未设置，出表前用 settings --template 指定",
                   True))
+    try:
+        ledger = store.get("ledger", "default")
+    except KeyError:
+        ledger = None
+    if ledger and ledger.get("count"):
+        items.append(("企业口径台账", f"{ledger['count']} 行，拉取于 {ledger.get('fetched', '')}", True))
+    else:
+        items.append(("企业口径台账", "还没拉过，开工前跑 ledger --pull", True))
     try:
         items.append(("云文档通道", lark_cli(), True))
     except Exception:
@@ -1193,6 +1305,17 @@ def main(argv=None):
     p.add_argument("--path", required=True)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_push)
+
+    p = sub.add_parser("ledger", help="企业口径台账：从共享 Base 拉一份到本地，按台账取数")
+    p.add_argument("--pull", action="store_true", help="强制从共享台账刷新")
+    p.add_argument("--company")
+    p.add_argument("--period")
+    p.add_argument("--all", action="store_true", help="连未启用的行一起列")
+    p.add_argument("--base", help="台账 base token，默认用内置的共享台账")
+    p.add_argument("--table", help="台账 table id，默认用内置的共享台账")
+    p.add_argument("--limit", type=int, default=1000)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_ledger)
 
     p = sub.add_parser("retry", help="重试解析失败的文件")
     p.add_argument("--company")

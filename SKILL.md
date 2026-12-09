@@ -30,13 +30,25 @@ py -3 scripts\fdd.py <命令>
 
 先读 `references/commands.md` 了解参数，不要凭记忆拼命令。
 
+## 优先用共享文档
+
+同一份东西既有共享版本又有本地副本时，用共享版本，并在交付时说明用的是哪一份。
+
+| 内容 | 先用 | 退回本地 |
+|---|---|---|
+| 企业口径 | `scripts\fdd.exe ledger --pull --company <企业> --period <期间>`，读飞书企业口径台账 | 台账没登记这一家/这一期，用本机 recipe |
+| 本期资料 | 云文档文件夹：`scripts\fdd.exe pull --folder <文件夹token> --period <期间>` | 用户直接给本地路径或压缩包时用 `import` |
+| 成品 | `scripts\fdd.exe push --folder <文件夹token> --path <outputs目录>` 推到共享文件夹 | 用户明确只要本机文件 |
+
+台账是口径的权威：`启用`为是的行，按它写的表页和列标题取数；与上次口径不一致时，先把差异说清楚，再按台账出表，不要默默沿用旧口径。台账拉不动（未授权、断网）时用上次缓存，并说明“这次用的是 X 月 X 日的台账”。
+
 ## 判断要做什么
 
 | 用户说 | 第一动作 |
 |---|---|
 | 导入本期资料、处理 FY26Q3、更新 Control List | `status --period <期间>`，再按“一期资料”流程走 |
 | 给某家企业出 BBB | `plan --kind bbb --company <企业> --period <期间>`，确认后 `export` |
-| 这家企业以前怎么取的 | 查 `profile`、`candidates`、`recipe`，并按 `企业口径台账` 核对 |
+| 这家企业以前怎么取的 | `ledger --company <企业> --period <期间>` 看台账，再查 `profile`、`candidates`、`recipe` |
 | 新企业 / 换了资料格式 | `profile` + `onboard`，把问题交给用户确认 |
 | 资料解析失败、缺表、缺字段 | `explain` / `missing` / `retry`；仍无结果列人工，不猜数 |
 | 风险提示、缺少资料 | `review` 会同时读三表和该企业该期间文件夹内可解析的 PDF/Word/PPT；材料未见到的项目列“需向企业索取”，不要编造 |
@@ -75,7 +87,7 @@ scripts\fdd.exe approve --company <企业> --period FY26.9 --candidate-id <候�
 
 同一企业多字段可用 `--file facts.json` 批量确认。`state=approved` 的数字才进入报表。
 
-4. 保存企业口径。新企业或换口径时，把 `components`、`note`、`report_notes` 写进 `recipe.json`，再执行：
+4. 保存企业口径。先 `ledger --pull --company <企业> --period <期间>` 看共享台账：台账已登记且仍适用的，直接按台账取数，不要另写一套；台账没有或口径要改的，先让负责人改台账，再按台账内容写 `recipe.json` 并执行下面命令，把口径落到本机。
 
 ```
 scripts\fdd.exe recipe --company <企业> --period FY26.9 --file recipe.json
@@ -107,7 +119,7 @@ scripts\fdd.exe missing --period FY26.9
 1. 先 `profile` 看与上期差异，`apply` 看新法、旧法是否命中。
 2. 用 `onboard --company <企业> --period <期间> --json` 生成问题清单，交给用户确认：三大表位置、累计/当期、币种单位、费用口径、资金范围、借款范围、期间覆盖月份。
 3. 用户确认后再 `approve` 和 `recipe`，不要先写死默认口径。
-4. 口径写进 `企业口径台账`（飞书 Base）：一行 = 企业 + 期间 + 字段 + 表页 + 列标题 + 累计/当期 + 处理方式 + 启用 + 备注。技能先读台账，再回退 recipe；两者都没有就转人工。
+4. 口径先落到共享台账（飞书 Base，`ledger --pull` 就是读它）：一行 = 企业 + 期间 + 字段 + 表页 + 列标题 + 累计/当期 + 处理方式 + 启用 + 备注。台账登记完，再按台账写本机 recipe；台账和 recipe 都没有就转人工，不猜数。
 
 新企业还没进名录时，先 `register` 再导入；登记只写简称和别名，不改历史数据。
 
